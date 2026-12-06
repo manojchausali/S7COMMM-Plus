@@ -9,7 +9,6 @@ on:
 
 env:
   WIRESHARK_VERSION: v4.4.9
-  WIRESHARK_BASE_DIR: ${{ github.workspace }}\wireshark-libs
 
 jobs:
   build-windows-dll:
@@ -17,71 +16,54 @@ jobs:
 
     steps:
       - name: Checkout dissector repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Clone Wireshark ${{ env.WIRESHARK_VERSION }} source
         shell: pwsh
         run: |
           git clone --depth 1 --branch ${{ env.WIRESHARK_VERSION }} https://gitlab.com/wireshark/wireshark.git wireshark-src
 
-      - name: Stage plugin and generate Wireshark 4.4 CMakeLists.txt
+      - name: Stage plugin using Wireshark 4.4 reference CMakeLists.txt
         shell: pwsh
         run: |
           $pluginDest = "wireshark-src\plugins\epan\s7comm_plus"
           New-Item -ItemType Directory -Force -Path $pluginDest | Out-Null
-          Copy-Item -Path "s7comm_plus\*" -Destination $pluginDest -Recurse -Force
 
-          # Collect all dissector .c files (excluding generated plugin.c)
-          $cFiles = Get-ChildItem -Path $pluginDest -Filter "*.c" |
+          Get-ChildItem -Path "s7comm_plus" -Include "*.c","*.h" -Recurse |
             Where-Object { $_.Name -ne "plugin.c" } |
-            ForEach-Object { "    $($_.Name)" }
-          $cFileList = $cFiles -join "`n"
+            Copy-Item -Destination $pluginDest -Force
 
-          # Write a clean Wireshark 4.4 plugin CMakeLists.txt
-          @"
-          include(WiresharkPlugin)
+          $cFiles = (Get-ChildItem -Path $pluginDest -Filter "*.c" | ForEach-Object { "`t$($_.Name)" }) -join "`n"
 
-          set_module_info(s7comm_plus 0 0 9 0)
+          $cmakeTemplate = Get-Content -Path "wireshark-src\plugins\epan\gryphon\CMakeLists.txt" -Raw
+          $cmakeCustom = $cmakeTemplate -replace "gryphon", "s7comm_plus"
+          $cmakeCustom = $cmakeCustom -replace "\tpacket-s7comm_plus\.c", $cFiles
+          Set-Content -Path "$pluginDest\CMakeLists.txt" -Value $cmakeCustom -Encoding UTF8
 
-          set(DISSECTOR_SRC
-          $cFileList
-          )
-
-          set(PLUGIN_FILES
-              plugin.c
-              `${DISSECTOR_SRC}
-          )
-
-          register_plugin_files(plugin.c
-              plugin
-              "s7comm_plus dissector"
-              `${DISSECTOR_SRC}
-          )
-
-          add_wireshark_epan_plugin_library(s7comm_plus)
-
-          target_link_libraries(s7comm_plus epan)
-
-          install_plugin(s7comm_plus epan)
-          "@ | Set-Content -Path "$pluginDest\CMakeLists.txt" -Encoding UTF8
-
-      - name: Configure CMake (downloads Windows SDK dependencies automatically)
+      - name: Configure and compile s7comm_plus.dll
         shell: pwsh
+        env:
+          WIRESHARK_BASE_DIR: ${{ github.workspace }}/wireshark-libs
         run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ build tools not found." }
+
+          & "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+
           cmake -S wireshark-src -B wireshark-build `
-            -G "Visual Studio 17 2022" -A x64 `
+            -G Ninja `
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo `
             -DBUILD_wireshark=OFF `
             -DENABLE_WERROR=OFF `
             -DCUSTOM_PLUGIN_SRC_DIR="plugins/epan/s7comm_plus"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Compile s7comm_plus.dll
-        shell: pwsh
-        run: |
-          cmake --build wireshark-build --config RelWithDebInfo --target s7comm_plus -- /m
+          cmake --build wireshark-build --target s7comm_plus
 
       - name: Upload compiled DLL artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: s7comm_plus-wireshark-4.4.9-win64
-          path: wireshark-build/run/RelWithDebInfo/plugins/4.4/epan/s7comm_plus.dll
+          path: wireshark-build/run/**/s7comm_plus.dll
           if-no-files-found: error
