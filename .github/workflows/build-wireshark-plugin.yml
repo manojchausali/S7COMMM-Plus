@@ -23,6 +23,11 @@ jobs:
         run: |
           git clone --depth 1 --branch ${{ env.WIRESHARK_VERSION }} https://gitlab.com/wireshark/wireshark.git wireshark-src
 
+      - name: Install winflexbison3 (LEX and YACC)
+        shell: pwsh
+        run: |
+          choco install winflexbison3 -y --no-progress
+
       - name: Stage plugin using Wireshark 4.4 reference CMakeLists.txt
         shell: pwsh
         run: |
